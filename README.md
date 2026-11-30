@@ -411,6 +411,12 @@ See the [Fe₂O₃ suite overview](https://github.com/isene/fe2o3) and the [land
 | [watchit](https://github.com/isene/watchit) | Movie / series browser |
 | **astro** | Astronomy panel + gear catalog |
 
+## Energy
+
+The energy badge at the top works like the label on a fridge.
+[grade](https://github.com/isene/grade#grades-measured) measured astro while nobody used the laptop. It used under 0.1 mW, which is class A.
+The classes run from A, under 1 mW, to G, over 300 mW.
+
 ## License
 
 Public domain ([Unlicense](https://unlicense.org/)).

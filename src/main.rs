@@ -255,6 +255,9 @@ impl App {
         self.render_footer();
         let days = weather::fetch_cached(self.cfg.lat, self.cfg.lon, false);
         self.hours = days.iter().flat_map(|d| d.hours.clone()).collect();
+        for h in &mut self.hours {
+            weather::to_local(h, self.cfg.tz);
+        }
         self.days = days.into_iter().map(|d| (d.date.clone(), d)).collect();
 
         // Compute ephemeris per unique date.

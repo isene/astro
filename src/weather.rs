@@ -332,3 +332,33 @@ pub fn condition_color(points: i32) -> u8 {
 pub fn hashmap_by_date(days: &[DayForecast]) -> HashMap<String, DayForecast> {
     days.iter().map(|d| (d.date.clone(), d.clone())).collect()
 }
+
+/// Yr gives each hour in UTC ("2026-12-03T16:00:00Z"). Set its date and
+/// hour to local time, `tz` hours east, as the rest of the app reads them.
+pub fn to_local(h: &mut HourPoint, tz: f64) {
+    let t = &h.time;
+    let num = |a: usize, b: usize| t.get(a..b).and_then(|s| s.parse::<u32>().ok());
+    let (Some(y), Some(m), Some(d), Some(hr)) = (num(0, 4), num(5, 7), num(8, 10), num(11, 13)) else { return };
+    let ts = crate::date_util::date_to_ts(y as i32, m, d, hr, 0, 0) + (tz * 3600.0) as i64;
+    let (y, m, d, hr, _, _) = crate::date_util::ts_to_parts(ts);
+    h.date = format!("{y:04}-{m:02}-{d:02}");
+    h.hour = hr as i64;
+    h.hour_str = format!("{hr:02}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_utc_hour_from_yr_becomes_local_time() {
+        let mut h = HourPoint {
+            time: "2026-12-03T23:00:00Z".into(), date: "2026-12-03".into(), hour: 23, hour_str: "23".into(),
+            temp: 0.0, wind: 0.0, gust: 0.0, wind_dir: 0, wind_dir_name: String::new(), cloud: 0, cloud_low: 0,
+            cloud_high: 0, fog: 0.0, humidity: 0.0, dew_point: 0.0, pressure: 0.0, uv: 0.0, precip: 0.0,
+            symbol: String::new(),
+        };
+        to_local(&mut h, 1.0);
+        assert_eq!((h.date.as_str(), h.hour, h.hour_str.as_str()), ("2026-12-04", 0, "00"));
+    }
+}

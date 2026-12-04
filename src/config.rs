@@ -71,6 +71,10 @@ pub struct Place {
     pub lon: f64,
     #[serde(default = "default_tz_name")]
     pub tz_name: String,
+    /// The offset in hours when `astro --refresh` last looked it up, for a
+    /// machine with no time zone files (astro in a browser).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tz: Option<f64>,
 }
 
 impl Place {
@@ -135,7 +139,7 @@ impl Config {
 
     /// Where astro stands now, as a place.
     pub fn here(&self) -> Place {
-        Place { name: self.location.clone(), lat: self.lat, lon: self.lon, tz_name: self.tz_name.clone() }
+        Place { name: self.location.clone(), lat: self.lat, lon: self.lon, tz_name: self.tz_name.clone(), tz: Some(self.tz) }
     }
 
     /// Put the place astro stands at into the saved list, unless it is
@@ -157,7 +161,7 @@ impl Config {
             self.places.push(p.clone());
         }
         (self.location, self.lat, self.lon) = (p.name.clone(), p.lat, p.lon);
-        if let Some(tz) = tz_hours(&p.tz_name) {
+        if let Some(tz) = tz_hours(&p.tz_name).or(p.tz) {
             (self.tz, self.tz_name) = (tz, p.tz_name.clone());
         }
     }
@@ -212,6 +216,7 @@ fn found(v: &serde_json::Value) -> Vec<(Place, String)> {
                 lat: r["latitude"].as_f64()?,
                 lon: r["longitude"].as_f64()?,
                 tz_name: r["timezone"].as_str().unwrap_or("UTC").into(),
+                tz: None,
             };
             let about: Vec<&str> = [&r["admin1"], &r["country"]].iter().filter_map(|x| x.as_str()).collect();
             Some((p, about.join(", ")))
@@ -222,7 +227,7 @@ fn found(v: &serde_json::Value) -> Vec<(Place, String)> {
 /// A time zone's offset from UTC now, in hours (1 for Europe/Oslo in
 /// winter): one `date` call, made only when astro changes place. None
 /// for a zone this machine does not know, since `date` would say UTC.
-fn tz_hours(name: &str) -> Option<f64> {
+pub fn tz_hours(name: &str) -> Option<f64> {
     if !std::path::Path::new("/usr/share/zoneinfo").join(name).is_file() {
         return None;
     }
@@ -239,7 +244,7 @@ mod tests {
     #[test]
     fn going_to_a_place_saves_it_and_the_place_left() {
         let mut c = Config::default();
-        let tromso = Place { name: "Tromsø".into(), lat: 69.65, lon: 18.96, tz_name: "Europe/Oslo".into() };
+        let tromso = Place { name: "Tromsø".into(), lat: 69.65, lon: 18.96, tz_name: "Europe/Oslo".into(), tz: None };
         c.go_to(&tromso);
         assert_eq!((c.location.as_str(), c.lat), ("Tromsø", 69.65));
         assert_eq!(c.places.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Oslo", "Tromsø"]);

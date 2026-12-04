@@ -8,6 +8,7 @@ mod images;
 mod photo;
 mod plan;
 mod sky;
+#[cfg(not(target_os = "wasi"))]
 mod wall;
 mod weather;
 
@@ -17,6 +18,24 @@ use config::Config;
 use std::collections::HashMap;
 use std::sync::mpsc;
 use weather::{DayForecast, HourPoint};
+
+/// Fetch the weather for every saved place and the aurora forecast, and
+/// note each place's time zone offset. A daily job runs this for astro in
+/// the browser, which cannot fetch anything itself.
+fn refresh() {
+    config::ensure_dir();
+    let mut cfg = Config::load();
+    cfg.keep_here();
+    if let Some(tz) = config::tz_hours(&cfg.tz_name) {
+        cfg.tz = tz;
+    }
+    for p in cfg.places.iter_mut() {
+        p.tz = config::tz_hours(&p.tz_name).or(p.tz);
+        println!("{}: {} days of weather", p.name, weather::fetch_cached(p.lat, p.lon, true).len());
+    }
+    println!("Aurora: {} Kp values", aurora::fetch_cached(true).len());
+    cfg.save();
+}
 
 fn main() {
     // --help and --version answer before the TUI touches the terminal.
@@ -29,6 +48,7 @@ fn main() {
         println!("Usage: astro                  the app");
         println!("       astro --wall           the living wallpaper for frame: sky, moon, weather, hourly");
         println!("       astro --wall --png F   one wallpaper picture, to file F");
+        println!("       astro --refresh        fetch weather for every saved place and the aurora forecast");
         println!();
         println!("Sky mode: weather, ephemeris, observing conditions, sky chart, APOD.");
         println!("Gear mode: telescopes, eyepieces, combinations, observation logs.");
@@ -40,8 +60,13 @@ fn main() {
     }
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(not(target_os = "wasi"))]
     if args.iter().any(|a| a == "--wall") {
         wall::run(&args);
+        return;
+    }
+    if args.iter().any(|a| a == "--refresh") {
+        refresh();
         return;
     }
 
@@ -300,6 +325,8 @@ impl App {
     }
 
     fn spawn_events_fetch(&mut self) {
+        // A browser has no threads and no network.
+        if cfg!(target_os = "wasi") { return; }
         let (tx, rx) = mpsc::channel();
         let lat = self.cfg.lat;
         let lon = self.cfg.lon;
@@ -313,6 +340,7 @@ impl App {
 
 
     fn spawn_apod_fetch(&mut self) {
+        if cfg!(target_os = "wasi") { return; }
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(images::fetch_apod());
@@ -1082,7 +1110,7 @@ impl App {
     fn show_aurora(&mut self) {
         self.footer_say("Fetching the aurora forecast...", 226);
         self.render_footer();
-        let kp = aurora::fetch_cached();
+        let kp = aurora::fetch_cached(false);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let (text, scene) = aurora::view(&self.cfg.location, self.cfg.lat, self.cfg.lon, self.cfg.tz, &self.hours, &kp, now, self.main_p.w);
         let had_image = self.current_image.is_some();

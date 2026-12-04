@@ -56,6 +56,8 @@ Quote a name that starts with `#`, since YAML reads the rest of that line as a c
 
 Press `?` inside either mode for the full keybinding reference.
 
+Try it in your browser on [Try Fe₂O₃](https://isene.org/fe2o3/try/app.html?a=astro). A daily job there runs `astro --refresh`, which fetches the weather for every saved place and the aurora forecast, and notes each place's UTC offset for a machine with no time zone files.
+
 ## Sky mode
 
 Plan your observations with weather, ephemeris, and events.
@@ -376,7 +378,7 @@ Other paths:
 - `~/.astro/gear.json` — telescope and eyepiece catalog (JSON).
 - `~/.astro/gear_config.json` — Gear-mode visual settings (colors, auto-backup count).
 - `~/.astro/gear_backups/` — rotated catalog backups.
-- `~/.astro/weather_cache.json` — weather cache (TTL 3 hours).
+- `~/.astro/weather_cache.json` — weather for the last 20 places (TTL 3 hours). Off line, astro shows the last forecast it has.
 - `~/.astro/images/` — APOD per day. Old Stelvision starchart files are deleted on start; the chart is drawn now.
 
 ## Migration from nova / scope

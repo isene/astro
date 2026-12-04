@@ -64,46 +64,67 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// The forecast for a place: from the cache when it is under three hours
+/// old, else one request to Yr, else the last forecast cached for it (off
+/// line, or in a browser, where the site puts a fresh cache each day).
 pub fn fetch_cached(lat: f64, lon: f64, force: bool) -> Vec<DayForecast> {
-    if !force {
-        if let Some(cached) = read_cache(lat, lon) {
-            return cached;
+    let list = entries();
+    let cached = pick(&list, lat, lon);
+    if let (false, Some((fetched, days))) = (force, &cached) {
+        if now_secs().saturating_sub(*fetched) < CACHE_TTL_SECS {
+            return days.clone();
         }
     }
     let fresh = fetch_weather(lat, lon);
-    if !fresh.is_empty() {
-        write_cache(lat, lon, &fresh);
+    if fresh.is_empty() {
+        return cached.map(|c| c.1).unwrap_or_default();
     }
-    fresh
-}
-
-fn read_cache(lat: f64, lon: f64) -> Option<Vec<DayForecast>> {
-    let raw = std::fs::read_to_string(cache_path()).ok()?;
-    let v: JsonValue = serde_json::from_str(&raw).ok()?;
-    let obj = v.as_object()?;
-    let fetched: u64 = obj.get("fetched_at")?.as_u64()?;
-    let clat = obj.get("lat")?.as_f64()?;
-    let clon = obj.get("lon")?.as_f64()?;
-    if (clat - lat).abs() > 0.01 || (clon - lon).abs() > 0.01 { return None; }
-    if now_secs().saturating_sub(fetched) >= CACHE_TTL_SECS { return None; }
-    let days = obj.get("days")?.as_array()?;
-    let mut out = Vec::new();
-    for d in days { out.push(parse_day(d)?); }
-    Some(out)
-}
-
-fn write_cache(lat: f64, lon: f64, days: &[DayForecast]) {
+    let entry = serde_json::json!({
+        "fetched_at": now_secs(),
+        "lat": lat,
+        "lon": lon,
+        "days": fresh.iter().map(serialize_day).collect::<Vec<_>>(),
+    });
     let path = cache_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let payload = serde_json::json!({
-        "fetched_at": now_secs(),
-        "lat": lat,
-        "lon": lon,
-        "days": days.iter().map(serialize_day).collect::<Vec<_>>(),
-    });
-    let _ = std::fs::write(&path, payload.to_string());
+    let _ = std::fs::write(&path, serde_json::json!({ "places": merged(list, entry) }).to_string());
+    fresh
+}
+
+/// The cached places, newest first. The cache before 0.1.50 held one.
+fn entries() -> Vec<JsonValue> {
+    let Some(v) = std::fs::read_to_string(cache_path()).ok().and_then(|r| serde_json::from_str::<JsonValue>(&r).ok()) else {
+        return Vec::new();
+    };
+    match v.get("places").and_then(|p| p.as_array()) {
+        Some(list) => list.clone(),
+        None if v.get("lat").is_some() => vec![v],
+        None => Vec::new(),
+    }
+}
+
+fn near(e: &JsonValue, lat: f64, lon: f64) -> bool {
+    let at = |k| e.get(k).and_then(JsonValue::as_f64);
+    matches!((at("lat"), at("lon")), (Some(a), Some(o)) if (a - lat).abs() <= 0.01 && (o - lon).abs() <= 0.01)
+}
+
+/// A place's cached forecast and when it was fetched.
+fn pick(list: &[JsonValue], lat: f64, lon: f64) -> Option<(u64, Vec<DayForecast>)> {
+    let e = list.iter().find(|e| near(e, lat, lon))?;
+    let days = e.get("days")?.as_array()?.iter().map(parse_day).collect::<Option<Vec<_>>>()?;
+    Some((e.get("fetched_at")?.as_u64()?, days))
+}
+
+/// The list with a place's new forecast first, the old one gone, and room
+/// for twenty places, so going back to a saved place needs no request.
+fn merged(list: Vec<JsonValue>, entry: JsonValue) -> Vec<JsonValue> {
+    let (lat, lon) = (entry["lat"].as_f64().unwrap_or(0.0), entry["lon"].as_f64().unwrap_or(0.0));
+    let mut out = vec![entry];
+    out.extend(list.into_iter().filter(|e| !near(e, lat, lon)));
+    out.truncate(20);
+    out
 }
 
 fn serialize_day(d: &DayForecast) -> JsonValue {
@@ -349,6 +370,18 @@ pub fn to_local(h: &mut HourPoint, tz: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cache_keeps_each_place_and_puts_the_newest_first() {
+        let e = |lat: f64, t: u64| serde_json::json!({ "fetched_at": t, "lat": lat, "lon": 10.0, "days": [] });
+        let list = merged(vec![e(59.91, 1), e(69.65, 2)], e(59.91, 3));
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["fetched_at"], 3);
+        assert_eq!(pick(&list, 69.65, 10.0).map(|p| p.0), Some(2));
+        assert_eq!(pick(&list, 40.0, 10.0).map(|p| p.0), None);
+        let many = (0..30).fold(Vec::new(), |l, i| merged(l, e(i as f64, i)));
+        assert_eq!(many.len(), 20);
+    }
 
     #[test]
     fn a_utc_hour_from_yr_becomes_local_time() {

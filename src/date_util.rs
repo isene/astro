@@ -9,6 +9,13 @@ pub fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// In a browser (wasi) there is no localtime; the page passes the offset.
+#[cfg(target_os = "wasi")]
+pub fn local_tz_offset_secs() -> i64 {
+    std::env::var("FE2O3_TZ_OFFSET").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
+#[cfg(not(target_os = "wasi"))]
 pub fn local_tz_offset_secs() -> i64 {
     unsafe {
         let now = now_secs() as libc::time_t;

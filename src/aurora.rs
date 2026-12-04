@@ -66,13 +66,13 @@ fn cache() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())).join(".astro/kp.json")
 }
 
-/// The forecast: from the cache when it is under three hours old, else
-/// one request to NOAA, else the old cache.
-pub fn fetch_cached() -> Vec<Kp> {
+/// The forecast: from the cache when it is under three hours old (unless
+/// forced), else one request to NOAA, else the old cache.
+pub fn fetch_cached(force: bool) -> Vec<Kp> {
     let path = cache();
     let cached = fs::read_to_string(&path).map(|s| parse(&s)).unwrap_or_default();
     let age = fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-    if !cached.is_empty() && age.is_some_and(|a| a.as_secs() < TTL) {
+    if !force && !cached.is_empty() && age.is_some_and(|a| a.as_secs() < TTL) {
         return cached;
     }
     let agent = ureq::AgentBuilder::new()

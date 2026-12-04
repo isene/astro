@@ -1112,7 +1112,7 @@ impl App {
         self.render_footer();
         let kp = aurora::fetch_cached(false);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let (text, scene) = aurora::view(&self.cfg.location, self.cfg.lat, self.cfg.lon, self.cfg.tz, &self.hours, &kp, now, self.main_p.w);
+        let (text, scene) = aurora::view(&self.cfg.location, self.cfg.lat, self.cfg.lon, self.cfg.tz, &self.hours, &kp, now, self.main_p.w, self.cfg.cloud_limit);
         let had_image = self.current_image.is_some();
         if had_image { self.clear_image(); }
         self.clear_sky();

@@ -102,8 +102,9 @@ enum Hour {
     Blank,
     /// The sun is up or too close below the horizon.
     Light,
-    /// Dark, with the chance of seeing it: aurora times clear sky.
-    Dark { aurora: f64, cloud: Option<i64>, kp: f64 },
+    /// Dark, with the chance of seeing it: aurora times clear sky. `clear`
+    /// is false when the clouds are over the cloud limit astro colours by.
+    Dark { aurora: f64, cloud: Option<i64>, kp: f64, clear: bool },
 }
 
 impl Hour {
@@ -113,7 +114,7 @@ impl Hour {
 
     fn seen(&self) -> f64 {
         match *self {
-            Hour::Dark { aurora, cloud, .. } => aurora * (1.0 - cloud.unwrap_or(0) as f64 / 100.0),
+            Hour::Dark { aurora, cloud, clear: true, .. } => aurora * (1.0 - cloud.unwrap_or(0) as f64 / 100.0),
             _ => 0.0,
         }
     }
@@ -123,7 +124,7 @@ impl Hour {
         match *self {
             Hour::Blank => blank,
             Hour::Light => style::bg(&blank, 60),
-            Hour::Dark { aurora, cloud, .. } if aurora >= 0.5 && cloud.unwrap_or(0) >= 70 => style::bg(&blank, 242),
+            Hour::Dark { aurora, clear: false, .. } if aurora >= 0.5 => style::bg(&blank, 242),
             Hour::Dark { .. } => {
                 let s = self.seen();
                 let green = [234, 22, 28, 34, 40, 46, 83];
@@ -134,8 +135,8 @@ impl Hour {
     }
 }
 
-/// What the picture under the bands shows: tonight's best hour, as the
-/// aurora's chance and the cloud cover, each from 0 to 1.
+/// What the picture under the bands shows: tonight's best hour, as how
+/// bright the aurora is and the cloud cover, each from 0 to 1.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Scene {
     pub aurora: f64,
@@ -144,9 +145,10 @@ pub struct Scene {
 
 /// The aurora view: a heading, one band per night from noon to noon, and
 /// a key, with tonight's scene for the picture. `hours` is astro's Yr
-/// forecast in local time; `now` is UTC.
+/// forecast in local time; `now` is UTC. An hour with more cloud than
+/// `cloud_limit` (%) is cloudy, as in astro's weather list.
 #[allow(clippy::too_many_arguments)]
-pub fn view(place: &str, lat: f64, lon: f64, tz: f64, hours: &[HourPoint], kp: &[Kp], now: i64, width: u16) -> (String, Scene) {
+pub fn view(place: &str, lat: f64, lon: f64, tz: f64, hours: &[HourPoint], kp: &[Kp], now: i64, width: u16, cloud_limit: i64) -> (String, Scene) {
     let mlat = mag_lat(lat, lon);
     let off = (tz * 3600.0) as i64;
     // Three columns an hour when the row (label, 24 hours, best text) fits.
@@ -189,6 +191,7 @@ pub fn view(place: &str, lat: f64, lon: f64, tz: f64, hours: &[HourPoint], kp: &
     let first = (now + off - 12 * 3600).div_euclid(86400) * 86400 + 12 * 3600;
     let mut shown = 0;
     let mut scene = Scene::default();
+    let mut painted = String::new();
     for night in 0..4 {
         let noon = first + night * 86400;
         let band: Vec<Hour> = (0..24)
@@ -202,7 +205,8 @@ pub fn view(place: &str, lat: f64, lon: f64, tz: f64, hours: &[HourPoint], kp: &
                 if sun > DARK {
                     return Hour::Light;
                 }
-                Hour::Dark { aurora: chance(mlat, k), cloud: cloud_at(local), kp: k }
+                let cloud = cloud_at(local);
+                Hour::Dark { aurora: chance(mlat, k), cloud, kp: k, clear: cloud.unwrap_or(0) <= cloud_limit }
             })
             .collect();
         if shown == 3 || !band.iter().any(|h| matches!(h, Hour::Dark { .. })) {
@@ -211,14 +215,18 @@ pub fn view(place: &str, lat: f64, lon: f64, tz: f64, hours: &[HourPoint], kp: &
         shown += 1;
         if shown == 1 {
             // The clearest hour, or the strongest aurora when clouds hide all.
-            let top = band.iter().max_by(|a, b| (a.seen(), a.aurora()).partial_cmp(&(b.seen(), b.aurora())).unwrap_or(std::cmp::Ordering::Equal));
-            if let Some(Hour::Dark { aurora, cloud, .. }) = top {
-                scene = Scene { aurora: *aurora, cloud: cloud.unwrap_or(0) as f64 / 100.0 };
+            // The aurora is as bright as the Kp (8 is a big storm) times the
+            // chance that it shows here at all; the first of equal hours.
+            let top = band.iter().enumerate().rev().max_by(|a, b| (a.1.seen(), a.1.aurora()).partial_cmp(&(b.1.seen(), b.1.aurora())).unwrap_or(std::cmp::Ordering::Equal));
+            if let Some((i, Hour::Dark { aurora, cloud, kp, .. })) = top {
+                let cloud = cloud.unwrap_or(0);
+                scene = Scene { aurora: aurora * (kp / 8.0).clamp(0.1, 1.0), cloud: cloud as f64 / 100.0 };
+                painted = format!("\nThe picture: tonight at {:02}:00, Kp {kp:.1}, {cloud}% cloud.", (12 + i) % 24);
             }
         }
-        let (_, m, d, _, _, _) = ts_to_parts(noon);
+        // A night runs from noon to noon, so it is named by both days.
         let cells: String = band.iter().map(|h| h.cell(w)).collect();
-        out += &format!("{} {d:>2}.{m:<2}  {cells}  {}\n", weekday(noon), best(&band, mlat));
+        out += &format!("{}–{}    {cells}  {}\n", weekday(noon), weekday(noon + 86400), best(&band, mlat));
     }
 
     out += &format!(
@@ -229,6 +237,7 @@ pub fn view(place: &str, lat: f64, lon: f64, tz: f64, hours: &[HourPoint], kp: &
         style::bg("   ", 60)
     );
     out += &style::fg("\nKp: NOAA's three-day forecast. Clouds: Yr. The aurora's edge moves about 2° south per Kp step.", 244);
+    out += &painted;
     (out, scene)
 }
 
@@ -414,14 +423,35 @@ mod tests {
 
     #[test]
     fn the_best_hours_are_the_longest_clear_dark_stretch() {
-        let d = |aurora: f64, cloud: i64| Hour::Dark { aurora, cloud: Some(cloud), kp: 3.0 };
+        let d = |aurora: f64, cloud: i64| Hour::Dark { aurora, cloud: Some(cloud), kp: 3.0, clear: cloud <= 40 };
         let mut band = vec![Hour::Light; 24];
         band[8..12].copy_from_slice(&[d(1.0, 10), d(1.0, 10), d(1.0, 90), d(1.0, 10)]);
         assert!(best(&band, 67.0).contains("best 20–22, Kp 3.0, 10% cloud"));
         band[8..12].copy_from_slice(&[d(1.0, 95); 4]);
         assert!(best(&band, 67.0).contains("cloudy"));
+        // Half cloud is over astro's 40% limit: cloudy, as the weather list says.
+        band[8..12].copy_from_slice(&[d(1.0, 45); 4]);
+        assert!(best(&band, 67.0).contains("cloudy"));
         band[8..12].copy_from_slice(&[d(0.1, 0); 4]);
         assert!(best(&band, 60.0).contains("too weak: needs Kp 4"));
+    }
+
+    #[test]
+    fn a_quiet_night_paints_a_faint_aurora_and_names_its_hour() {
+        // Kautokeino on 4 December 2026: Kp 1.3, clear from 20 under 30% cloud.
+        let now = date_to_ts(2026, 12, 4, 11, 0, 0);
+        let kp: Vec<Kp> = (0..8).map(|i| Kp { at: now - 3600 + i * 3 * 3600, kp: 1.3 }).collect();
+        let hours: Vec<HourPoint> = (0..24)
+            .map(|i| {
+                let (y, m, d, h, _, _) = ts_to_parts(now + 3600 + i * 3600);
+                HourPoint { date: format!("{y:04}-{m:02}-{d:02}"), hour: h as i64, cloud: if (8..13).contains(&i) { 30 } else { 100 }, ..Default::default() }
+            })
+            .collect();
+        let (text, scene) = view("Kautokeino", 69.01, 23.04, 1.0, &hours, &kp, now, 160, 40);
+        assert!(scene.aurora < 0.3, "{scene:?}");
+        assert_eq!(scene.cloud, 0.3);
+        assert!(text.contains("The picture: tonight at 20:00, Kp 1.3, 30% cloud."), "{text}");
+        assert!(text.contains("Fri–Sat"), "{text}");
     }
 
     #[test]

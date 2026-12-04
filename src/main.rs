@@ -123,6 +123,7 @@ fn main() {
             "HOME" => { app.go_first(); app.render_all(); }
             "END" => { app.go_last(); app.render_all(); }
             "l" => { app.prompt_loc(); app.render_all(); }
+            "L" => { app.pick_place(); app.render_all(); }
             "a" => { app.prompt_lat(); app.render_all(); }
             "o" => { app.prompt_lon(); app.render_all(); }
             "c" => { app.prompt_cloud(); app.render_all(); }
@@ -744,7 +745,7 @@ impl App {
     }
 
     fn render_footer(&mut self) {
-        let cmds = "?=Help g=Gear T=Tonight-gear l=Loc a=Lat o=Lon c=Cloud h=Hum t=Temp w=Wind b=Bortle e=Events s=Sky A=APOD r=Redraw R=Refetch W=Write q=Quit";
+        let cmds = "?=Help g=Gear T=Tonight-gear L=Places l=Loc a=Lat o=Lon c=Cloud h=Hum t=Temp w=Wind b=Bortle e=Events s=Sky A=APOD r=Redraw R=Refetch W=Write q=Quit";
         self.footer.say(&crust::with_version(cmds, self.footer.w as usize, "astro", env!("CARGO_PKG_VERSION")));
     }
 
@@ -916,6 +917,7 @@ impl App {
               r       Redraw all panes\n  \
               R       Refetch weather + events\n\n  \
             CONFIG (saved with W)\n  \
+              L       Places: go to a saved one, or search for one by name\n  \
               l       Location name\n  \
               a / o   Latitude / longitude\n  \
               c       Cloud-cover limit (%)\n  \
@@ -1082,7 +1084,7 @@ impl App {
         self.render_footer();
         let kp = aurora::fetch_cached();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let text = aurora::view(&self.cfg.location, self.cfg.lat, self.cfg.lon, self.cfg.tz, &self.hours, &kp, now, self.main_p.w);
+        let (text, scene) = aurora::view(&self.cfg.location, self.cfg.lat, self.cfg.lon, self.cfg.tz, &self.hours, &kp, now, self.main_p.w);
         let had_image = self.current_image.is_some();
         if had_image { self.clear_image(); }
         self.clear_sky();
@@ -1091,10 +1093,87 @@ impl App {
         self.main_p.set_text(&text);
         self.main_p.ix = 0;
         self.main_p.full_refresh();
+        self.aurora_art(&text, scene);
         let _ = Input::getchr(None);
+        self.clear_sky();
         self.main_p.full_refresh();
         self.render_all();
         if self.current_image.is_some() { self.refresh_image(); }
+    }
+
+    /// Tonight's aurora as a picture, in the rows the text leaves free.
+    fn aurora_art(&mut self, text: &str, scene: aurora::Scene) {
+        let w = self.main_p.w.saturating_sub(2);
+        let used: usize = text.lines().map(|l| crust::display_width(l).max(1).div_ceil(self.main_p.w.max(1) as usize)).sum();
+        let top = used as u16 + 1;
+        let h = self.main_p.h.saturating_sub(top + 1);
+        if h < 5 || w < 20 { return; }
+        let (x, y) = (self.main_p.x, self.main_p.y + top);
+        let d = self.sky_display.get_or_insert_with(glow::Display::new);
+        if d.supported() {
+            d.swap_canvas(&aurora::art(scene, w, h, None), x, y);
+        }
+    }
+
+    /// `L`: the saved places, numbered. A number goes there, -number
+    /// forgets one, and other text searches for places by that name.
+    fn pick_place(&mut self) {
+        self.clear_sky();
+        let mut found: Vec<(config::Place, String)> = Vec::new();
+        let mut note = String::new();
+        loop {
+            let mut text = format!("{}\n\nNow at {} ({:.2}, {:.2}, {}).\n\n",
+                style::bold("Places"), style::fg(&self.cfg.location, 226), self.cfg.lat, self.cfg.lon, self.cfg.tz_name);
+            if !note.is_empty() {
+                text += &format!("{}\n\n", style::fg(&note, if found.is_empty() { 208 } else { 46 }));
+            }
+            let rows: Vec<(config::Place, String)> = if found.is_empty() {
+                self.cfg.places.iter().map(|p| (p.clone(), String::new())).collect()
+            } else {
+                found.clone()
+            };
+            if rows.is_empty() {
+                text += &style::fg("No saved places yet: type a name to search.", 244);
+            }
+            let nw = rows.iter().map(|r| r.0.name.chars().count()).max().unwrap_or(0);
+            let tw = rows.iter().map(|r| r.0.tz_name.len()).max().unwrap_or(0);
+            for (i, (p, about)) in rows.iter().enumerate() {
+                text += &format!("{}  {:<nw$} {:>7.2} {:>8.2}  {}  {}\n", style::fg(&format!("{:>3}", i + 1), 45),
+                    p.name, p.lat, p.lon, style::fg(&format!("{:<tw$}", p.tz_name), 244), style::fg(about, 109));
+            }
+            self.main_p.set_text(&text);
+            self.main_p.ix = 0;
+            self.main_p.full_refresh();
+            let ask = if found.is_empty() { "Number to go there, -number to forget it, or a name to search: " }
+                      else { "Number to go there, or another name to search: " };
+            let Some(s) = self.footer.ask_or_cancel(ask, "") else { break };
+            let s = s.trim();
+            if s.is_empty() { break; }
+            let number = |t: &str| t.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+            if let Some(i) = s.strip_prefix('-').and_then(number) {
+                if found.is_empty() && i < self.cfg.places.len() {
+                    self.cfg.places.remove(i);
+                    self.cfg.save();
+                    note.clear();
+                }
+                continue;
+            }
+            if let Some(i) = number(s) {
+                if let Some(p) = rows.get(i).map(|r| r.0.clone()) {
+                    self.cfg.go_to(&p);
+                    self.cfg.save();
+                    self.fetch_all();
+                    break;
+                }
+                continue;
+            }
+            self.footer_say(&format!("Searching for {s}..."), 226);
+            self.render_footer();
+            found = config::search(s);
+            note = if found.is_empty() { format!("Nothing found for \"{s}\" (or no network).") }
+                   else { format!("Places named \"{s}\":") };
+        }
+        self.main_p.full_refresh();
     }
 
     fn show_all_events(&mut self) {

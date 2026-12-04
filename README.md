@@ -68,7 +68,8 @@ Plan your observations with weather, ephemeris, and events.
 - **Astronomical events** from the [in-the-sky.org](https://in-the-sky.org/rss.php) RSS feed, in-line with the hour bracket.
 - **Tonight summary** fallback when there are no notable events: moon phase + rise/set, planets above the horizon, constellations near the zenith for the date and hemisphere, Bortle hint.
 - **Sky chart** for the selected hour, drawn by [starmap](https://github.com/isene/starmap) in pixels or braille: 9,096 stars from the Yale Bright Star Catalogue, the constellation figures, the 219 Messier and Caldwell objects at their true size, and the sun, moon and planets where they actually are. Zenith at the centre, horizon at the rim, north up and east left. It sits in the main pane and follows the selected hour; `s` gives it the whole screen. Offline, and the faintest star it plots follows your Bortle setting and the room it has.
-- **Northern lights** (`N`): the next three nights, hour by hour, as one coloured band per night: bright green where the aurora reaches this place and the sky is clear and dark, grey where clouds hide it. It names each night's best hours. It uses NOAA's three-day Kp forecast (fetched when you press `N`, cached 3 hours), the place's geomagnetic latitude and Yr's clouds. A rough rule: the aurora's southern edge moves about 2° south per Kp step.
+- **Places** (`L`): your saved places, numbered. Type a number to go there, `-` and a number to forget one, or a name to search for any town or village; picking a result sets the latitude, longitude and time zone. Each place you go to or leave is saved in `~/.astro/config.yml` under `places:`.
+- **Northern lights** (`N`): the next three nights, hour by hour, as one coloured band per night: bright green where the aurora reaches this place and the sky is clear and dark, grey where clouds hide it. It names each night's best hours. It uses NOAA's three-day Kp forecast (fetched when you press `N`, cached 3 hours), the place's geomagnetic latitude and Yr's clouds. A rough rule: the aurora's southern edge moves about 2° south per Kp step. Below the bands, a picture paints tonight: aurora curtains as strong as the forecast, behind clouds as thick as Yr expects.
 - **Astronomy Picture of the Day** ([NASA APOD](https://apod.nasa.gov/), cached per day).
 - **Inline image display** via kitty / sixel / w3m / chafa.
 - **Julian Date** in the header.
@@ -214,6 +215,7 @@ The merge unlocks features neither standalone app could:
 | `ENTER` | Refresh current image |
 | `r` | Redraw all panes |
 | `R` | Refetch weather + events |
+| `L` | Places: go to a saved one, or search for one by name |
 | `l` | Location name |
 | `a` / `o` | Latitude / Longitude |
 | `c` | Cloud limit (%) |
@@ -392,6 +394,7 @@ The standalone [nova](https://github.com/isene/nova) and [scope](https://github.
 ## Data sources
 
 - **Weather**: [api.met.no](https://api.met.no/) (Norwegian Meteorological Institute)
+- **Place search**: [Open-Meteo geocoding](https://open-meteo.com/en/docs/geocoding-api) (GeoNames data), asked only when you search
 - **Northern lights**: [NOAA SWPC](https://www.swpc.noaa.gov/products/3-day-forecast) three-day Kp forecast
 - **Events**: [in-the-sky.org](https://in-the-sky.org/rss.php) RSS feed
 - **Sky chart**: [starmap](https://github.com/isene/starmap), which carries the Yale Bright Star Catalogue, Hipparcos distances, the IAU star names and d3-celestial's constellation figures

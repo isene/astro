@@ -107,6 +107,10 @@ enum Hour {
 }
 
 impl Hour {
+    fn aurora(&self) -> f64 {
+        if let Hour::Dark { aurora, .. } = *self { aurora } else { 0.0 }
+    }
+
     fn seen(&self) -> f64 {
         match *self {
             Hour::Dark { aurora, cloud, .. } => aurora * (1.0 - cloud.unwrap_or(0) as f64 / 100.0),
@@ -130,10 +134,19 @@ impl Hour {
     }
 }
 
+/// What the picture under the bands shows: tonight's best hour, as the
+/// aurora's chance and the cloud cover, each from 0 to 1.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Scene {
+    pub aurora: f64,
+    pub cloud: f64,
+}
+
 /// The aurora view: a heading, one band per night from noon to noon, and
-/// a key. `hours` is astro's Yr forecast in local time; `now` is UTC.
+/// a key, with tonight's scene for the picture. `hours` is astro's Yr
+/// forecast in local time; `now` is UTC.
 #[allow(clippy::too_many_arguments)]
-pub fn view(place: &str, lat: f64, lon: f64, tz: f64, hours: &[HourPoint], kp: &[Kp], now: i64, width: u16) -> String {
+pub fn view(place: &str, lat: f64, lon: f64, tz: f64, hours: &[HourPoint], kp: &[Kp], now: i64, width: u16) -> (String, Scene) {
     let mlat = mag_lat(lat, lon);
     let off = (tz * 3600.0) as i64;
     // Three columns an hour when the row (label, 24 hours, best text) fits.
@@ -175,6 +188,7 @@ pub fn view(place: &str, lat: f64, lon: f64, tz: f64, hours: &[HourPoint], kp: &
     // The night under way: from noon today, or from yesterday's before noon.
     let first = (now + off - 12 * 3600).div_euclid(86400) * 86400 + 12 * 3600;
     let mut shown = 0;
+    let mut scene = Scene::default();
     for night in 0..4 {
         let noon = first + night * 86400;
         let band: Vec<Hour> = (0..24)
@@ -195,6 +209,13 @@ pub fn view(place: &str, lat: f64, lon: f64, tz: f64, hours: &[HourPoint], kp: &
             continue;
         }
         shown += 1;
+        if shown == 1 {
+            // The clearest hour, or the strongest aurora when clouds hide all.
+            let top = band.iter().max_by(|a, b| (a.seen(), a.aurora()).partial_cmp(&(b.seen(), b.aurora())).unwrap_or(std::cmp::Ordering::Equal));
+            if let Some(Hour::Dark { aurora, cloud, .. }) = top {
+                scene = Scene { aurora: *aurora, cloud: cloud.unwrap_or(0) as f64 / 100.0 };
+            }
+        }
         let (_, m, d, _, _, _) = ts_to_parts(noon);
         let cells: String = band.iter().map(|h| h.cell(w)).collect();
         out += &format!("{} {d:>2}.{m:<2}  {cells}  {}\n", weekday(noon), best(&band, mlat));
@@ -208,7 +229,123 @@ pub fn view(place: &str, lat: f64, lon: f64, tz: f64, hours: &[HourPoint], kp: &
         style::bg("   ", 60)
     );
     out += &style::fg("\nKp: NOAA's three-day forecast. Clouds: Yr. The aurora's edge moves about 2° south per Kp step.", 244);
-    out
+    (out, scene)
+}
+
+/// Tonight as a picture: mountains and a cabin by still water under the
+/// stars, aurora curtains as strong as the forecast, clouds as thick.
+/// `cell` is None on the terminal and a cell size in pixels in tests.
+pub fn art(scene: Scene, cols: u16, rows: u16, cell: Option<(u16, u16)>) -> glow::Canvas {
+    use std::f64::consts::{PI, TAU};
+    let mut c = glow::Canvas::sized(cols, rows, cell);
+    let (w, h) = (c.w, c.h);
+    let (wf, hf) = (w as f64, h as f64);
+    let horizon = (hf * 0.70) as usize;
+    let hz = horizon as f64;
+    // The sky as light added up, red, green and blue, row by row.
+    let mut sky = vec![[0.0f64; 3]; w * horizon];
+    for y in 0..horizon {
+        let t = y as f64 / hz;
+        let glow = 40.0 * (0.12 + 0.88 * scene.aurora) * (-(hz - y as f64) / (0.08 * hf)).exp();
+        let base = [4.0 + 10.0 * t, 6.0 + 16.0 * t + glow, 20.0 + 26.0 * t + glow * 0.5];
+        sky[y * w..(y + 1) * w].fill(base);
+    }
+    // Stars, in the same places every time.
+    let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut rnd = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for _ in 0..w * horizon / 600 {
+        let (x, y, b) = ((rnd() * wf) as usize, (rnd() * hz) as usize, 50.0 + 205.0 * rnd().powi(3));
+        let p = &mut sky[(y * w + x).min(w * horizon - 1)];
+        *p = [p[0] + b, p[1] + b, p[2] + b * 1.1];
+    }
+    // Two curtains: a sharp green lower edge, fading up into violet-red.
+    let strength = 0.12 + 0.88 * scene.aurora;
+    let tall = hf * (0.20 + 0.30 * scene.aurora);
+    for j in 0..2 {
+        let jf = j as f64;
+        for x in 0..w {
+            let (u, xf) = (x as f64 / wf, x as f64);
+            let edge = hz - hf * (0.12 + 0.13 * jf) - hf * 0.08 * (TAU * (0.7 * u + 0.3 * jf)).sin() - hf * 0.03 * (TAU * 2.3 * u + jf).sin();
+            let rays = (0.55 + 0.25 * (xf * 0.071 + jf).sin() + 0.15 * (xf * 0.193 + 2.0 * jf).sin() + 0.05 * (xf * 0.43).sin()).clamp(0.0, 1.0);
+            let amp = strength * rays * (PI * u).sin().powf(0.7) * if j == 0 { 1.0 } else { 0.6 };
+            for y in 0..horizon {
+                let d = (edge - y as f64) / tall;
+                let k = if d >= 0.0 { (-2.6 * d).exp() } else { (d * tall / (0.012 * hf)).exp() };
+                if k < 0.01 {
+                    continue;
+                }
+                let (g, m) = (k * amp, d.clamp(0.0, 1.0));
+                let p = &mut sky[y * w + x];
+                *p = [p[0] + (60.0 + 140.0 * m) * g, p[1] + (255.0 - 200.0 * m) * g, p[2] + (130.0 - 10.0 * m) * g];
+            }
+        }
+    }
+    // Clouds: more cover, more of the sky under them.
+    if scene.cloud > 0.05 {
+        let level = 2.2 - 4.4 * scene.cloud;
+        for y in 0..horizon {
+            for x in 0..w {
+                let (xf, yf) = (x as f64, y as f64);
+                let n = (xf * 0.006 + yf * 0.002).sin() + 0.6 * (xf * 0.017 - yf * 0.011 + 1.3).sin()
+                    + 0.4 * (xf * 0.041 + yf * 0.029 + 2.1).sin() + 0.5 * (yf * 0.02).sin();
+                let a = ((n - level) / 0.6).clamp(0.0, 1.0);
+                if a > 0.0 {
+                    // Grey, lighter where the cloud is thick, with a fifth of
+                    // the light behind it showing through.
+                    let g = 34.0 + 22.0 * ((n - level) / 2.0).clamp(0.0, 1.0);
+                    let p = &mut sky[y * w + x];
+                    *p = [p[0] * (1.0 - 0.8 * a) + g * a, p[1] * (1.0 - 0.8 * a) + (g + 3.0) * a, p[2] * (1.0 - 0.8 * a) + (g + 12.0) * a];
+                }
+            }
+        }
+    }
+    // Mountains, and a cabin with a lit window on the shore.
+    for x in 0..w {
+        let u = x as f64 / wf;
+        let ridge = hz - hf * (0.07 + 0.05 * (TAU * 1.3 * u + 0.4).sin().max(-0.3) + 0.035 * (TAU * 3.7 * u + 1.0).sin() + 0.015 * (TAU * 9.1 * u).sin());
+        for y in (ridge.max(0.0) as usize)..horizon {
+            sky[y * w + x] = [10.0, 12.0, 22.0];
+        }
+    }
+    let (cx, cw, ch) = ((wf * 0.16) as usize, (wf * 0.035).max(6.0) as usize, (hf * 0.05).max(4.0) as usize);
+    for dy in 0..ch * 2 {
+        let y = horizon - 1 - dy.min(horizon - 1);
+        // Walls for the lower half, a roof that narrows above them.
+        let inset = if dy < ch { 0 } else { (dy - ch) * cw / (ch * 2) };
+        for x in (cx + inset).min(w)..(cx + cw - inset).min(w) {
+            sky[y * w + x] = [3.0, 3.0, 6.0];
+        }
+    }
+    let win = (cw / 4).max(2);
+    for dy in ch / 3..ch / 3 + win {
+        for x in (cx + cw / 2 - win / 2).min(w)..(cx + cw / 2 + win / 2).min(w) {
+            sky[(horizon - 1 - dy.min(horizon - 1)) * w + x] = [255.0, 190.0, 90.0];
+        }
+    }
+    // The sky into the canvas, then the water: the sky upside down, darker
+    // and rippled.
+    let px = |p: [f64; 3]| (p[0].min(255.0) as u8, p[1].min(255.0) as u8, p[2].min(255.0) as u8);
+    for y in 0..horizon {
+        for x in 0..w {
+            c.put(x, y, px(sky[y * w + x]));
+        }
+    }
+    for y in horizon..h {
+        let dy = (y - horizon) as f64;
+        let from = horizon.saturating_sub(1 + y - horizon);
+        let shift = ((1.5 + 0.03 * dy) * (dy * 0.7).sin()) as i64;
+        for x in 0..w {
+            let sx = (x as i64 + shift).clamp(0, w as i64 - 1) as usize;
+            let p = sky[from * w + sx];
+            c.put(x, y, px([p[0] * 0.55 + 2.0, p[1] * 0.55 + 4.0, p[2] * 0.55 + 10.0]));
+        }
+    }
+    c
 }
 
 /// The day of the week of a local time in seconds; 1 Jan 1970 was a Thursday.
@@ -285,5 +422,17 @@ mod tests {
         assert!(best(&band, 67.0).contains("cloudy"));
         band[8..12].copy_from_slice(&[d(0.1, 0); 4]);
         assert!(best(&band, 60.0).contains("too weak: needs Kp 4"));
+    }
+
+    #[test]
+    fn a_strong_night_paints_green_curtains_and_clouds_cover_them() {
+        let green = |s: Scene| {
+            let c = art(s, 40, 10, Some((10, 20)));
+            // Aurora light is green over red; grey cloud and stars are not.
+            c.rgba.chunks(4).map(|p| p[1].saturating_sub(p[0]) as u64).sum::<u64>()
+        };
+        let (quiet, storm) = (green(Scene { aurora: 0.0, cloud: 0.0 }), green(Scene { aurora: 1.0, cloud: 0.0 }));
+        assert!(storm > quiet * 2, "{storm} vs {quiet}");
+        assert!(green(Scene { aurora: 1.0, cloud: 1.0 }) < storm);
     }
 }

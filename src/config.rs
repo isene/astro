@@ -58,6 +58,26 @@ pub struct Config {
     /// looks up the network it is on, and a match becomes the location.
     #[serde(default)]
     pub wifi: std::collections::BTreeMap<String, String>,
+    /// Saved places, in the order they came. `L` lists them.
+    #[serde(default)]
+    pub places: Vec<Place>,
+}
+
+/// A saved place: its name, where it is and its time zone.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Place {
+    pub name: String,
+    pub lat: f64,
+    pub lon: f64,
+    #[serde(default = "default_tz_name")]
+    pub tz_name: String,
+}
+
+impl Place {
+    /// Within about a kilometre: the same place under another name.
+    pub fn same(&self, o: &Place) -> bool {
+        (self.lat - o.lat).abs() < 0.01 && (self.lon - o.lon).abs() < 0.01
+    }
 }
 
 fn default_cloud() -> i64 { 40 }
@@ -85,6 +105,7 @@ impl Default for Config {
             show_events: true,
             eyepiece_view: false,
             wifi: Default::default(),
+            places: Vec::new(),
         }
     }
 }
@@ -109,6 +130,25 @@ impl Config {
         if (name.as_str(), lat, lon) != (self.location.as_str(), self.lat, self.lon) {
             (self.location, self.lat, self.lon) = (name, lat, lon);
             self.save();
+        }
+    }
+
+    /// Where astro stands now, as a place.
+    pub fn here(&self) -> Place {
+        Place { name: self.location.clone(), lat: self.lat, lon: self.lon, tz_name: self.tz_name.clone() }
+    }
+
+    /// Move to a place. Both it and the place left join the saved list,
+    /// so `L` can go back. The caller saves.
+    pub fn go_to(&mut self, p: &Place) {
+        for q in [self.here(), p.clone()] {
+            if !self.places.iter().any(|s| s.same(&q)) {
+                self.places.push(q);
+            }
+        }
+        (self.location, self.lat, self.lon) = (p.name.clone(), p.lat, p.lon);
+        if let Some(tz) = tz_hours(&p.tz_name) {
+            (self.tz, self.tz_name) = (tz, p.tz_name.clone());
         }
     }
 
@@ -137,9 +177,80 @@ fn ssid() -> Option<String> {
         .find_map(|l| l.trim().strip_prefix("SSID: ").map(str::to_string))
 }
 
+/// Up to nine places whose name starts with `q`, each with its region and
+/// country, from Open-Meteo's free place search (GeoNames data, no key).
+/// Empty when nothing matches or the network is down.
+pub fn search(q: &str) -> Vec<(Place, String)> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(5))
+        .timeout_read(std::time::Duration::from_secs(10))
+        .build();
+    agent.get("https://geocoding-api.open-meteo.com/v1/search")
+        .query("name", q).query("count", "9").query("format", "json")
+        .set("User-Agent", "astro (github.com/isene/astro)")
+        .call().ok()
+        .and_then(|r| r.into_json::<serde_json::Value>().ok())
+        .map(|v| found(&v))
+        .unwrap_or_default()
+}
+
+fn found(v: &serde_json::Value) -> Vec<(Place, String)> {
+    v["results"].as_array().into_iter().flatten()
+        .filter_map(|r| {
+            let p = Place {
+                name: r["name"].as_str()?.into(),
+                lat: r["latitude"].as_f64()?,
+                lon: r["longitude"].as_f64()?,
+                tz_name: r["timezone"].as_str().unwrap_or("UTC").into(),
+            };
+            let about: Vec<&str> = [&r["admin1"], &r["country"]].iter().filter_map(|x| x.as_str()).collect();
+            Some((p, about.join(", ")))
+        })
+        .collect()
+}
+
+/// A time zone's offset from UTC now, in hours (1 for Europe/Oslo in
+/// winter): one `date` call, made only when astro changes place. None
+/// for a zone this machine does not know, since `date` would say UTC.
+fn tz_hours(name: &str) -> Option<f64> {
+    if !std::path::Path::new("/usr/share/zoneinfo").join(name).is_file() {
+        return None;
+    }
+    let out = std::process::Command::new("date").env("TZ", name).arg("+%z").output().ok()?;
+    let z = String::from_utf8(out.stdout).ok()?;
+    let (h, m): (f64, f64) = (z.get(1..3)?.parse().ok()?, z.get(3..5)?.parse().ok()?);
+    Some(if z.starts_with('-') { -(h + m / 60.0) } else { h + m / 60.0 })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::place;
+    use super::*;
+
+    #[test]
+    fn going_to_a_place_saves_it_and_the_place_left() {
+        let mut c = Config::default();
+        let tromso = Place { name: "Tromsø".into(), lat: 69.65, lon: 18.96, tz_name: "Europe/Oslo".into() };
+        c.go_to(&tromso);
+        assert_eq!((c.location.as_str(), c.lat), ("Tromsø", 69.65));
+        assert_eq!(c.places.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Oslo", "Tromsø"]);
+        c.go_to(&c.places[0].clone());
+        assert_eq!(c.places.len(), 2);
+        assert!(matches!(tz_hours("Asia/Kolkata"), Some(5.5)));
+        assert_eq!(tz_hours("Nowhere/Atlantis"), None);
+    }
+
+    #[test]
+    fn a_search_answer_reads_as_places() {
+        let v = serde_json::json!({"results": [
+            {"name": "Tromsø", "latitude": 69.6489, "longitude": 18.955, "timezone": "Europe/Oslo", "admin1": "Troms", "country": "Norway"},
+            {"name": "Tromsøya", "latitude": 78.3, "longitude": 12.8, "timezone": "Arctic/Longyearbyen"},
+            {"latitude": 1.0}]});
+        let f = found(&v);
+        assert_eq!(f.len(), 2);
+        assert_eq!((f[0].0.name.as_str(), f[0].1.as_str()), ("Tromsø", "Troms, Norway"));
+        assert_eq!(f[1].1, "");
+        assert!(found(&serde_json::json!({})).is_empty());
+    }
 
     #[test]
     fn a_wifi_place_reads_as_name_and_position() {

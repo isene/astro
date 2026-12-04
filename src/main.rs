@@ -162,6 +162,7 @@ fn main() {
             "A" => { if app.current_image.is_some() { app.hide_image(); } else { app.show_apod(); } }
             "ENTER" => { app.refresh_image(); }
             "r" => { app.render_all(); }
+            "RESIZE" => app.resize(),
             "R" => { app.fetch_all(); app.render_all(); }
             "W" => { app.cfg.save(); app.footer_say(" Config saved", 46); }
             _ => {}
@@ -432,6 +433,23 @@ impl App {
     }
     fn go_first(&mut self) { self.index = 0; }
     fn go_last(&mut self) { self.index = self.hours.len().saturating_sub(1); }
+
+    /// A new terminal size (a window resized, a web page gone full
+    /// screen): new panes, and everything drawn again.
+    fn resize(&mut self) {
+        let (cols, rows) = Crust::terminal_size();
+        if (cols, rows) == (self.cols, self.rows) {
+            return;
+        }
+        // Pictures go first, while the panes still say where they are.
+        self.clear_sky();
+        if self.current_image.is_some() { self.clear_image(); }
+        (self.cols, self.rows) = (cols, rows);
+        (self.header, self.titles, self.left, self.main_p, self.footer) = Self::build_panes(cols, rows);
+        Crust::clear_screen();
+        self.render_all();
+        if self.current_image.is_some() { self.refresh_image(); }
+    }
 
     fn render_all(&mut self) {
         // Don't clear_screen: each pane's refresh() handles its own area via
@@ -1122,11 +1140,12 @@ impl App {
         self.main_p.ix = 0;
         self.main_p.full_refresh();
         self.aurora_art(&text, scene);
-        let _ = Input::getchr(None);
+        let key = Input::getchr(None);
         self.clear_sky();
         self.main_p.full_refresh();
         self.render_all();
         if self.current_image.is_some() { self.refresh_image(); }
+        if key.as_deref() == Some("RESIZE") { self.resize(); }
     }
 
     /// Tonight's aurora as a picture, in the rows the text leaves free.

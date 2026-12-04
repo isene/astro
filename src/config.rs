@@ -138,13 +138,23 @@ impl Config {
         Place { name: self.location.clone(), lat: self.lat, lon: self.lon, tz_name: self.tz_name.clone() }
     }
 
+    /// Put the place astro stands at into the saved list, unless it is
+    /// there already. True when the list changed; the caller saves.
+    pub fn keep_here(&mut self) -> bool {
+        let here = self.here();
+        let new = !self.places.iter().any(|p| p.same(&here));
+        if new {
+            self.places.push(here);
+        }
+        new
+    }
+
     /// Move to a place. Both it and the place left join the saved list,
     /// so `L` can go back. The caller saves.
     pub fn go_to(&mut self, p: &Place) {
-        for q in [self.here(), p.clone()] {
-            if !self.places.iter().any(|s| s.same(&q)) {
-                self.places.push(q);
-            }
+        self.keep_here();
+        if !self.places.iter().any(|s| s.same(p)) {
+            self.places.push(p.clone());
         }
         (self.location, self.lat, self.lon) = (p.name.clone(), p.lat, p.lon);
         if let Some(tz) = tz_hours(&p.tz_name) {
@@ -235,6 +245,10 @@ mod tests {
         assert_eq!(c.places.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Oslo", "Tromsø"]);
         c.go_to(&c.places[0].clone());
         assert_eq!(c.places.len(), 2);
+        assert!(!c.keep_here());
+        c.places.clear();
+        assert!(c.keep_here());
+        assert_eq!(c.places[0].name, "Oslo");
         assert!(matches!(tz_hours("Asia/Kolkata"), Some(5.5)));
         assert_eq!(tz_hours("Nowhere/Atlantis"), None);
     }

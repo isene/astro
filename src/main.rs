@@ -1119,27 +1119,30 @@ impl App {
     /// forgets one, and other text searches for places by that name.
     fn pick_place(&mut self) {
         self.clear_sky();
+        // The place astro stands at is always in the list, so it can be
+        // come back to.
+        if self.cfg.keep_here() { self.cfg.save(); }
         let mut found: Vec<(config::Place, String)> = Vec::new();
-        let mut note = String::new();
+        let mut note = (String::new(), 208);
         loop {
+            let here = self.cfg.here();
             let mut text = format!("{}\n\nNow at {} ({:.2}, {:.2}, {}).\n\n",
                 style::bold("Places"), style::fg(&self.cfg.location, 226), self.cfg.lat, self.cfg.lon, self.cfg.tz_name);
-            if !note.is_empty() {
-                text += &format!("{}\n\n", style::fg(&note, if found.is_empty() { 208 } else { 46 }));
+            if !note.0.is_empty() {
+                text += &format!("{}\n\n", style::fg(&note.0, note.1));
             }
             let rows: Vec<(config::Place, String)> = if found.is_empty() {
                 self.cfg.places.iter().map(|p| (p.clone(), String::new())).collect()
             } else {
                 found.clone()
             };
-            if rows.is_empty() {
-                text += &style::fg("No saved places yet: type a name to search.", 244);
-            }
             let nw = rows.iter().map(|r| r.0.name.chars().count()).max().unwrap_or(0);
             let tw = rows.iter().map(|r| r.0.tz_name.len()).max().unwrap_or(0);
             for (i, (p, about)) in rows.iter().enumerate() {
-                text += &format!("{}  {:<nw$} {:>7.2} {:>8.2}  {}  {}\n", style::fg(&format!("{:>3}", i + 1), 45),
-                    p.name, p.lat, p.lon, style::fg(&format!("{:<tw$}", p.tz_name), 244), style::fg(about, 109));
+                let name = format!("{:<nw$}", p.name);
+                let name = if p.same(&here) { style::fg(&name, 226) } else { name };
+                text += &format!("{}  {name} {:>7.2} {:>8.2}  {}  {}\n", style::fg(&format!("{:>3}", i + 1), 45),
+                    p.lat, p.lon, style::fg(&format!("{:<tw$}", p.tz_name), 244), style::fg(about, 109));
             }
             self.main_p.set_text(&text);
             self.main_p.ix = 0;
@@ -1149,29 +1152,37 @@ impl App {
             let Some(s) = self.footer.ask_or_cancel(ask, "") else { break };
             let s = s.trim();
             if s.is_empty() { break; }
+            // Digits pick from the list and never search; the list starts at 1.
+            let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
             let number = |t: &str| t.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
-            if let Some(i) = s.strip_prefix('-').and_then(number) {
-                if found.is_empty() && i < self.cfg.places.len() {
-                    self.cfg.places.remove(i);
-                    self.cfg.save();
-                    note.clear();
+            if let Some(n) = s.strip_prefix('-').filter(|t| digits(t)) {
+                match number(n) {
+                    Some(i) if found.is_empty() && i < self.cfg.places.len() => {
+                        self.cfg.places.remove(i);
+                        self.cfg.save();
+                        note = (String::new(), 208);
+                    }
+                    _ => note = (format!("No place {n} to forget."), 208),
                 }
                 continue;
             }
-            if let Some(i) = number(s) {
-                if let Some(p) = rows.get(i).map(|r| r.0.clone()) {
-                    self.cfg.go_to(&p);
-                    self.cfg.save();
-                    self.fetch_all();
-                    break;
+            if digits(s) {
+                match number(s).and_then(|i| rows.get(i)).map(|r| r.0.clone()) {
+                    Some(p) => {
+                        self.cfg.go_to(&p);
+                        self.cfg.save();
+                        self.fetch_all();
+                        break;
+                    }
+                    None => note = (format!("No place {s}: the list starts at 1."), 208),
                 }
                 continue;
             }
             self.footer_say(&format!("Searching for {s}..."), 226);
             self.render_footer();
             found = config::search(s);
-            note = if found.is_empty() { format!("Nothing found for \"{s}\" (or no network).") }
-                   else { format!("Places named \"{s}\":") };
+            note = if found.is_empty() { (format!("Nothing found for \"{s}\" (or no network)."), 208) }
+                   else { (format!("Places named \"{s}\":"), 46) };
         }
         self.main_p.full_refresh();
     }

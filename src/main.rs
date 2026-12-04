@@ -1,4 +1,5 @@
 
+mod aurora;
 mod config;
 mod date_util;
 mod events;
@@ -130,6 +131,7 @@ fn main() {
             "w" => { app.prompt_wind(); app.render_all(); }
             "b" => { app.prompt_bortle(); app.render_all(); }
             "e" => { app.show_all_events(); }
+            "N" => { app.show_aurora(); }
             "s" => { app.show_sky(); }
             "A" => { if app.current_image.is_some() { app.hide_image(); } else { app.show_apod(); } }
             "ENTER" => { app.refresh_image(); }
@@ -910,6 +912,7 @@ impl App {
               A       Astronomy Picture of the Day; A again or ESC puts the sky back\n  \
               ENTER   Refresh current image\n  \
               e       Show all upcoming astronomical events\n  \
+              N       Northern lights: the next three nights, hour by hour\n  \
               r       Redraw all panes\n  \
               R       Refetch weather + events\n\n  \
             CONFIG (saved with W)\n  \
@@ -1070,6 +1073,28 @@ impl App {
         self.footer.full_refresh();
         self.render_all();
         if had_image { self.refresh_image(); }
+    }
+
+    /// The aurora view in the main pane, until a key is pressed. NOAA is
+    /// asked only here, at most once in three hours.
+    fn show_aurora(&mut self) {
+        self.footer_say("Fetching the aurora forecast...", 226);
+        self.render_footer();
+        let kp = aurora::fetch_cached();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let text = aurora::view(&self.cfg.location, self.cfg.lat, self.cfg.lon, self.cfg.tz, &self.hours, &kp, now, self.main_p.w);
+        let had_image = self.current_image.is_some();
+        if had_image { self.clear_image(); }
+        self.clear_sky();
+        self.footer_say(if kp.is_empty() { "No Kp forecast" } else { "Aurora: any key goes back" }, 46);
+        self.render_footer();
+        self.main_p.set_text(&text);
+        self.main_p.ix = 0;
+        self.main_p.full_refresh();
+        let _ = Input::getchr(None);
+        self.main_p.full_refresh();
+        self.render_all();
+        if self.current_image.is_some() { self.refresh_image(); }
     }
 
     fn show_all_events(&mut self) {
